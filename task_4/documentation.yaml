@@ -1,0 +1,304 @@
+openapi: 3.0.3
+info:
+  title: Device Management Service API
+  description: |
+    API для управления устройствами умного дома в экосистеме «Тёплый дом».
+    Поддерживает самостоятельное подключение устройств, отправку команд и получение состояния.
+  version: 1.0.0
+servers:
+  - url: https://api.warmhouse.local/v1
+    description: Production API Gateway
+
+paths:
+  /devices/pair:
+    post:
+      summary: Self-service подключение нового устройства
+      description: |
+        Пользователь регистрирует новое устройство в системе, вводя его серийный номер
+        и привязывая к конкретному дому. Это ключевой эндпоинт для реализации бизнес-цели
+        самообслуживания без выезда специалиста.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PairRequest'
+            examples:
+              heater_pair:
+                summary: Подключение обогревателя
+                value:
+                  serial_number: "WH-HEATER-00142"
+                  house_id: "550e8400-e29b-41d4-a716-446655440000"
+                  name: "Обогреватель в гостиной"
+      responses:
+        '201':
+          description: Устройство успешно зарегистрировано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+              examples:
+                success:
+                  value:
+                    id: "123e4567-e89b-12d3-a456-426614174000"
+                    house_id: "550e8400-e29b-41d4-a716-446655440000"
+                    type: "heater"
+                    name: "Обогреватель в гостиной"
+                    status: "pending"
+                    serial_number: "WH-HEATER-00142"
+        '400':
+          description: Неверный формат запроса или некорректный серийный номер
+        '404':
+          description: Дом не найден или у пользователя нет прав доступа
+        '409':
+          description: Устройство с таким серийным номером уже зарегистрировано
+
+  /houses/{house_id}/devices:
+    get:
+      summary: Получить список устройств в доме
+      description: Возвращает массив всех устройств, привязанных к указанному дому.
+      parameters:
+        - name: house_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Device'
+              examples:
+                house_devices:
+                  value:
+                    - id: "123e4567-e89b-12d3-a456-426614174000"
+                      house_id: "550e8400-e29b-41d4-a716-446655440000"
+                      type: "heater"
+                      name: "Обогреватель в гостиной"
+                      status: "online"
+                      serial_number: "WH-HEATER-00142"
+                    - id: "223e4567-e89b-12d3-a456-426614174001"
+                      house_id: "550e8400-e29b-41d4-a716-446655440000"
+                      type: "sensor"
+                      name: "Датчик температуры, спальня"
+                      status: "online"
+                      serial_number: "WH-SENSOR-00087"
+        '404':
+          description: Дом не найден или у пользователя нет прав доступа
+
+  /devices/{device_id}:
+    get:
+      summary: Получить детальную информацию об устройстве
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+              examples:
+                device_details:
+                  value:
+                    id: "123e4567-e89b-12d3-a456-426614174000"
+                    house_id: "550e8400-e29b-41d4-a716-446655440000"
+                    type: "heater"
+                    name: "Обогреватель в гостиной"
+                    status: "online"
+                    serial_number: "WH-HEATER-00142"
+        '404':
+          description: Устройство не найдено
+
+  /devices/{device_id}/commands:
+    post:
+      summary: Отправить команду устройству
+      description: |
+        Асинхронно ставит команду в очередь на выполнение через очерель сообщений.
+        Возвращает 202 Accepted, так как физическое выполнение занимает время.
+        Статус выполнения можно отслеживать по command_id или через подписку на события.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommandRequest'
+            examples:
+              turn_on_heating:
+                summary: Включить отопление с целевой температурой
+                value:
+                  command: "turn_on"
+                  parameters:
+                    target_temperature: 22
+              open_gate:
+                summary: Открыть ворота
+                value:
+                  command: "open"
+                  parameters: {}
+      responses:
+        '202':
+          description: Команда принята в обработку
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResponse'
+              examples:
+                accepted:
+                  value:
+                    command_id: "987fcdeb-51a2-43d7-9abc-def012345678"
+                    status: "accepted"
+                    message: "Команда успешно поставлена в очередь"
+        '400':
+          description: Неверный формат запроса или неподдерживаемая команда для данного типа устройства
+        '404':
+          description: Устройство не найдено
+        '409':
+          description: Устройство офлайн или находится в состоянии, не позволяющем выполнить команду
+        '500':
+          description: Внутренняя ошибка сервера или недоступность очереди сообщений
+
+  /devices/{device_id}/telemetry/latest:
+    get:
+      summary: Получить последние данные телеметрии устройства
+      description: Возвращает самую свежую запись телеметрии из TimescaleDB.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryData'
+              examples:
+                latest_telemetry:
+                  value:
+                    device_id: "123e4567-e89b-12d3-a456-426614174000"
+                    timestamp: "2026-12-14T10:32:15Z"
+                    metrics:
+                      temperature: 21.5
+                      humidity: 45.0
+                      battery_level: 87
+        '404':
+          description: Телеметрия для данного устройства не найдена
+
+components:
+  schemas:
+    PairRequest:
+      type: object
+      required:
+        - serial_number
+        - house_id
+      properties:
+        serial_number:
+          type: string
+          description: Заводской серийный номер устройства (указан на корпусе и в комплекте)
+          example: "WH-HEATER-00142"
+        house_id:
+          type: string
+          format: uuid
+          description: Идентификатор дома, к которому привязывается устройство
+        name:
+          type: string
+          description: Пользовательское название устройства
+          example: "Обогреватель в гостиной"
+
+    Device:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Уникальный идентификатор устройства
+        house_id:
+          type: string
+          format: uuid
+          description: Идентификатор дома, к которому привязано устройство
+        type:
+          type: string
+          enum: [heater, light, gate, camera, sensor]
+          description: Тип устройства
+        name:
+          type: string
+          description: Пользовательское название устройства
+        status:
+          type: string
+          enum: [online, offline, pending]
+          description: Текущее состояние подключения устройства
+        serial_number:
+          type: string
+          description: Заводской серийный номер
+
+    CommandRequest:
+      type: object
+      required:
+        - command
+      properties:
+        command:
+          type: string
+          description: Тип команды (turn_on, turn_off, open, close и т.д.)
+        parameters:
+          type: object
+          additionalProperties: true
+          description: Дополнительные параметры команды, зависящие от типа устройства
+
+    CommandResponse:
+      type: object
+      properties:
+        command_id:
+          type: string
+          format: uuid
+          description: Уникальный идентификатор команды для отслеживания статуса
+        status:
+          type: string
+          description: Статус принятия команды (accepted, rejected)
+        message:
+          type: string
+          description: Поясняющее сообщение для клиента
+
+    TelemetryData:
+      type: object
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        timestamp:
+          type: string
+          format: date-time
+          description: Время получения последних данных
+        metrics:
+          type: object
+          properties:
+            temperature:
+              type: number
+              format: float
+              description: Температура в градусах Цельсия
+            humidity:
+              type: number
+              format: float
+              description: Влажность в процентах
+            battery_level:
+              type: integer
+              description: Заряд батареи в процентах
